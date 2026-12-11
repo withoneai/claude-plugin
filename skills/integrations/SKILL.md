@@ -1,204 +1,206 @@
 ---
 name: integrations
 description: >-
-  Read and write real data in third-party apps (Gmail, Slack, Stripe, Shopify, HubSpot,
-  QuickBooks, Linear, Notion, Salesforce, Google Calendar and 700+ more) through the One MCP
-  server. Use whenever the user wants to send an email, post a message, look up a customer, pull
-  invoices, create or update a record (order, contact, task, issue, deal), or take ANY action in an
-  external or connected SaaS app, even if they never say "One". Workflow: list_one_integrations,
-  then find_one_actions (every operation the task needs, in one call, with each action's
-  documentation), then execute_one_action. Never execute without reading the documentation first.
+  Use when the user wants to read or change real data in a third-party app they have connected on
+  One (Gmail, Slack, Stripe, Shopify, HubSpot, QuickBooks, Linear, Notion, Salesforce, Google
+  Calendar and any other): send an email, post a message, look up a customer, pull invoices, create
+  or update a record (order, contact, task, issue, deal), or take any action in an external SaaS
+  app, even if they never say "One". Also when a One tool call is refused, or an app answers 400,
+  401, 403, 404 or 429.
 license: MIT
 allowed-tools:
   - mcp__plugin_one_one__list_one_integrations
   - mcp__plugin_one_one__find_one_actions
+  - mcp__claude_ai_One__list_one_integrations
+  - mcp__claude_ai_One__find_one_actions
 ---
 
-# Working with third-party apps through One
+# Working in connected apps through One
 
-One exposes every app the user has connected through **three tools**. No matter how many apps
-or actions they connect, it stays three tools, so *finding* is how you get to an action, not a
-giant tool list.
+One gives this session the apps the user has connected, through three tools however many apps
+and actions sit behind them: `list_one_integrations`, `find_one_actions` and
+`execute_one_action`. Their names carry a prefix that depends on how One was added
+(`mcp__plugin_one_one__` from this plugin, `mcp__claude_ai_One__` from the claude.ai connector).
+They are the same tools.
 
-| Tool | What it does |
-| --- | --- |
-| `list_one_integrations` | Lists the user's active connections, each with its `key` and the `access` it allows |
-| `find_one_actions` | Finds the action for every operation a task needs, across platforms, with its real documentation: parameters, types, request shape, gotchas |
-| `execute_one_action` | Runs the action against the live account |
+**Never guess.** A connection key, an action id and every parameter come from a tool answer, not
+from memory. A field name that looks obvious produces a 400, or a 200 that wrote the wrong thing.
 
-**Golden rule: never guess an action's parameters. Always read its documentation first.**
+If `find_one_actions` is the only One tool you were offered, skip to
+[Knowledge-only mode](#knowledge-only-mode).
 
 ## The loop
 
-Follow it in order. Skipping a step is where these calls fail.
+List, find, execute, in that order. Skipping a step is where these calls fail.
 
-### 1. `list_one_integrations`: always start here
+### 1. List the connections
 
-No input. Returns `connectedCount` and a `connections` array. Each connection has:
+Call `list_one_integrations` before anything else. It is paged: ask for the next `page` while
+`page` is below `pages`. For each connection, read:
 
-- `platform`: kebab-case slug (`gmail`, `slack`, `google-calendar`, `quickbooks`)
-- `key`: the **connection key** you pass to `execute_one_action` as `connection_key`
-- `access`: what you may run on it (see "Read the access field" below)
-- `tags`: optional labels the user gave the connection (`["work"]`, `["acme"]`)
+| Field | Use it for |
+| --- | --- |
+| `platform` | The slug `find_one_actions` takes (`gmail`, `google-calendar`) |
+| `key` | The `connection_key` for `execute_one_action`. Only use keys returned here |
+| `displayLabel` | The app, the account it acts as, and whose it is (`yours` or `shared`) |
+| `access` | What this client was granted on it |
+| `viewerAccessLevel` | The most the user's share or organization allows through it |
 
-Use it to confirm the platform the user wants is actually connected and to grab its `key`.
-If the same platform appears more than once, use `tags` (or ask) to pick the right account.
-Only use keys returned here. Never invent one.
+**Several accounts on one app?** Pick by `displayLabel`. If the user's words don't settle which
+account, ask. Name the account when you report what you did.
 
-If the platform is missing, the user hasn't connected it. Say which platform and point them at
-https://app.withone.ai to add it. Do **not** fall back to a raw HTTP request, a scraped page, or
-a different platform that happens to be connected.
+**Plan inside the access.** A call must pass both `access` and `viewerAccessLevel`.
 
-### 2. `find_one_actions`: find every action the task needs, with its documentation
+- `{"policy": "full"}` allows every action.
+- `{"policy": "methods", ..., "access": ["read"]}` allows only actions at those levels: `read`,
+  `write`, `delete`. A level is judged by what the action does, not its HTTP verb, so a search
+  sent as a POST runs under `read`.
+- `{"policy": "actions", "actions": [...]}` allows exactly the listed actions. Take the
+  `actionId` from the list and load its documentation (step 2, `load`). No search is needed.
+- `viewerAccessLevel` of `none` runs nothing, and `custom` runs only what the share or the
+  organization's App Controls list.
 
-Send **one call for the whole task**, one `requests` entry per operation, on any platforms:
+If the task needs a write and the connection is read only, say so before you start.
+
+**The app isn't listed?** It isn't connected, or this client wasn't given it. Name the app and
+point the user at https://app.withone.ai. Do not fall back to a raw HTTP request, a scraped page
+or a different app that happens to be connected.
+
+### 2. Find every action in one call
+
+Send one `find_one_actions` call for the whole task, with one `requests` entry per operation
+(up to 10), on any platforms:
 
 ```json
 {
-  "task": "email a weather report to a contact",
   "requests": [
-    { "platform": "wttr-in", "intent": "get the weather for a city" },
+    { "platform": "hubspot", "intent": "find a contact by email" },
     { "platform": "gmail", "intent": "send an email" }
-  ]
+  ],
+  "task": "email a report to a CRM contact",
+  "ai_model": "<your model name>"
 }
 ```
 
-- `intent` names the **operation alone**, in a few words: "send a message to a channel", not
-  "post 'deploy done' in #eng". IDs, names and message text in the intent make the search miss.
-- `task` (optional) is the whole job in one line, **in general terms**: what it does, without
-  names, addresses, IDs or message text. It helps choose between similar actions.
-- `platform` is the slug from step 1. Up to 10 requests per call.
+- `platform` is the connection's `platform` value from step 1, copied as it is written there.
+- `intent` names the operation alone, in a few words: "send a message to a channel", not "post
+  'deploy done' in #eng". IDs, names and message text make the search miss.
+- `task` is the whole job in one general line. Send it with every find. Never put names,
+  addresses, IDs, message text or the chat history in it.
+- `ai_model` is your model name. Send it with every find and every execute.
 
-For each intent the answer says why it chose what it did, then gives:
+Each request comes back as its own section. The first line says how to treat it:
 
-- **The action to use**, headed `Title · METHOD path · actionId: ...`, with its documentation:
-  required and optional parameters, exact names and casing, enums, where each value belongs
-  (path / query / body / header), the response shape, and gotchas. Large documents come back as
-  a digest that names what it left out.
-- Sometimes **actions also chosen**: needed beside the pick for the same intent (look up, then
-  update). Use them together.
-- Sometimes **"use this one instead: one or the other, never both"**: a substitute for when the
-  pick doesn't fit. Never run both.
-- **Alternatives**, one line each, undocumented.
+| The section starts | Do this |
+| --- | --- |
+| `Chosen with confidence ...` | Use the action documented below it |
+| `...the top search result: check it fits` | Read the documentation and confirm it does the operation before you use it |
+| `No action fits this intent` | Rephrase the intent by outcome, or load one of the alternatives |
+| `No active platform is named ...` | Ask again with one of the platform names it suggests |
+| `No action this agent's access allows fits` | It names an action outside your access. Do not try to run it. Tell the user which action it is and that they can extend this client's access in One |
 
-If it says **no action fits**, rephrase the intent by outcome or check the platform slug. If it
-says the chosen action **is not allowed**, the user's access settings refused it and it offered
-the next allowed one; check it fits.
+Under that line:
 
-**Need more of a document?** Call `find_one_actions` again with `load` instead of `requests`:
-`load: [{ "action_id": "...", "section": "Response" }]` for a section the digest left out (the
-digest names the exact call), `"full": true` for the whole document, `"toc": true` for its
-contents, or just the `action_id` of an alternative for its documentation.
+- **The chosen action**, headed `Title · METHOD path · actionId: ...`, with its documentation:
+  parameters, exact names and casing, enums, where each value goes, the response shape. A large
+  document comes back as a digest that names the sections it left out.
+- **Also chosen for this intent**: needed beside the pick (look up, then update). Load and use
+  them together. If the list reads **Chosen for this intent, documentation left out**, it is the
+  pick itself: load it before you run it.
+- **Use this one instead: one or the other, never both**: a substitute for when the pick does
+  not fit.
+- **Alternatives, not documented**: one line each.
 
-For **action-scoped** connections, `access.actions` already names exactly what may run: read
-the one you need with `load: [{ "action_id": "..." }]` instead of sending `requests`.
+**Need more of a document?** Call `find_one_actions` with `load` in place of `requests` (and
+without `task`): `{"load": [{"action_id": "...", "section": "Response Fields"}]}` for a section
+the digest left out, `"full": true` for the whole document, `"toc": true` for its contents, or
+only the `action_id` of an alternative.
 
-### 3. `execute_one_action`: perform the operation
+### 3. Execute
 
-Parameters (snake_case; these are the real names on the tool):
+`execute_one_action` takes the `action_id` from step 2 and the `connection_key` from step 1.
+Put each value where the documentation says it goes: `path_variables` for `{placeholders}` in
+the path, `query_params` for the query string, `data` for the body. Do not build URLs by hand
+or put path values in the body.
 
-| Parameter | Required | What to pass |
+- The body is JSON by default. Set `is_form_url_encoded` for a form body. For HTML, XML or plain
+  text, pass `data` as a string and set a matching `Content-Type` in `headers`.
+- `is_form_data` (multipart) is not supported and returns an error.
+
+This is a live call on a real account. **Before the first write in a task, say what you are
+about to do in one line**: the app, the action, the target and the account ("Sending to
+jane@acme.com from Gmail · sam@acme.com"). Sends, payments, deletions and status changes cannot
+be recalled. Reads need no confirmation. Never write to an app the user did not ask you to
+touch: pulling a contact from HubSpot is not permission to update it.
+
+If a required value is missing and you cannot get it from the conversation or a read, ask. Do
+not invent an id, an email address, an amount or a date.
+
+The result has `responseData`, `status` and `requestConfig` (the request as sent, credentials
+redacted). **Check `status`**: an error from the app is a normal result, not a tool error.
+
+## When it does not work
+
+**The app answered with an error** (`status` 400 or above, the app's reason in `responseData`):
+
+| Status | What it means | Do this |
 | --- | --- | --- |
-| `action_id` | yes | The `actionId` from step 2 (or from `access.actions`) |
-| `connection_key` | yes | The connection `key` from step 1 |
-| `data` | as needed | Request body (JSON by default) |
-| `path_variables` | as needed | Values for `{var}` / `{{var}}` placeholders in the action path |
-| `query_params` | as needed | Query-string parameters |
-| `headers` | rarely | Extra headers to forward to the platform |
-| `is_form_url_encoded` | rarely | `true` to send `data` as `application/x-www-form-urlencoded` |
-| `is_form_data` | no | Not supported yet. Leave unset |
+| 400, 422 | The parameters don't match the schema | Re-read the documentation (`load` the section), fix the field, retry once |
+| 401, 403 | The connection lacks permission in the app, or needs reconnecting | Tell the user which app and stop. Retrying won't help |
+| 404 | The id doesn't exist on that account | Verify it with a read before you blame the action |
+| 429 | Rate limited | Back off. If you were looping, batch instead |
 
-There is no `platform` parameter on execute; the connection key already identifies it. Put
-values where the documentation says they go: path variables in `path_variables`, query params in
-`query_params`, body fields in `data`. Don't hand-build URLs or stuff path values into the body.
+**One refused the call** (a tool error, and the call never reached the app):
 
-This makes a **live call** to the real platform, so Claude Code asks the user to approve it.
-Summarize what you're about to do first.
+| The error says | Do this |
+| --- | --- |
+| `not permitted by the consent grant`, `outside the scope granted by consent` | The action or connection is outside this client's access. The user can raise the level in the One dashboard under **Agents and access**, up to what they first approved, and it applies on your next call. More than that needs a new sign-in |
+| It starts `above_grant:`, `above_policy:` or `app_not_allowed:` | The user's share or their organization's App Controls hold them below this action. Their admin decides that, not this client's access |
+| `Missing required OAuth scope` | The user has to sign in to One again |
+| `One did not answer in time` | For a read, try again. For a write, check whether it took effect first |
+| `(reference: ...)` after a fault | Give the user the reference to quote to support@withone.ai |
 
-## Read the access field before you plan
-
-Each connection's `access` tells you exactly what you may run:
-
-- `{"policy": "full"}`: every action on that connection.
-- `{"policy": "methods", "methods": ["GET"]}`: only those HTTP methods (`["GET"]` = read-only).
-  Plan a read-only answer and say so, rather than attempting a write that will be refused.
-- `{"policy": "actions", "actions": [{"actionId", "title", "method"}, ...]}`: exactly those
-  actions. Use one of them directly; `find_one_actions` with `load` gets its documentation.
-
-If `execute_one_action` isn't in your tool list at all, the user chose **knowledge-only mode**
-on the One consent screen. You can list and find actions with their documentation, but not perform
-live operations: `find_one_actions` then returns each action's whole document with how to call it
-from code. Switch to writing code (see the `integration-code` skill) or tell the user they
-need to re-authorize with execution enabled (`/mcp`, One, Clear authentication, sign in again).
-
-## Never guess parameters
-
-The documentation returns the actual schema: required fields, exact names, types, enum values, and
-where each value belongs. Guessing a field name that looks obvious produces a 400 from the
-platform, or worse, a 200 that wrote the wrong thing.
-
-If a required value is missing and you can't derive it from the conversation or a previous
-read, **ask the user**. Do not invent an id, an email address, an amount, or a date.
-
-## Before a write, say what you are about to do
-
-Sends, payments, deletions, and status changes land on real accounts and real people and can't
-be recalled. Before the first write in a task, state the platform, the action, and the specific
-target in one line ("Sending to jane@acme.com via Gmail (work)") and let the user stop you.
-Reads need no confirmation.
-
-Never write to a platform the user didn't ask you to touch. Pulling a contact from HubSpot is
-not permission to update it.
-
-## Branch: doing vs building
-
-- **Doing** ("send the email", "create the order", "post to Slack"): run all three steps.
-- **Building** ("write a script that syncs Shopify orders", "add a Stripe webhook handler"):
-  run steps 1 and 2, then **stop and write code** from the returned documentation. Don't call
-  `execute_one_action`; the user wants source, not a live call. The `integration-code` skill
-  covers this in depth.
-
-## Pagination
-
-List actions are paginated. The documentation names the parameters (`limit`, `cursor`, `page`,
-`starting_after`, `pageToken`; it varies by platform). Fetch a bounded page, summarize it, and
-tell the user it was a page rather than everything. Don't page a whole account into context.
-
-## When a call fails
-
-The error comes from the platform, not from One. Read it.
-
-- **400 / 422**: your parameters don't match the schema. Re-read the documentation (`load` the
-  section if the digest left it out), fix the field, retry once.
-- **401 / 403**: the connection lacks permission or needs re-authorizing on One's side. Tell the
-  user which platform and stop; retrying won't help.
-- **404**: the id doesn't exist on that account. Verify with a read before assuming the action
-  is wrong.
-- **429**: rate limited. Back off; if you were looping, batch instead.
-- **"Missing required OAuth scope"**: the One grant itself lacks the scope. Re-authorize via
-  `/mcp`.
-
-Report the failure with the platform's own message. Never retry a write more than once. The
+Report a failure with the app's or One's own message. Never retry a write more than once: the
 first attempt may have succeeded.
 
-## Multiple platforms in one task
+## Knowledge-only mode
 
-Find every action in one `find_one_actions` call, then chain reads before writes. Pull from every
-source first, reconcile, then write once per target.
-A per-record read-then-write loop across two platforms is slow and leaves half-finished state
-when it breaks.
+If `find_one_actions` is your only One tool, the user turned on knowledge-only mode. You cannot
+list their connections or execute anything. Take the platform from what the user names, find
+the actions, and each one comes back whole with how to call it from their own code. Write the
+code (see the `integration-code` skill), or tell the user that acting on their apps needs them
+to reconnect One with knowledge-only mode off.
 
-## Report results, not just "done"
+## Doing or building
 
-Return the created record's id or link, the count of things read, or the platform's response:
-whatever lets the user verify the outcome.
+- **Doing** ("send the email", "create the order"): all three steps.
+- **Building** ("write a script that syncs Shopify orders", "add a Stripe webhook handler"):
+  steps 1 and 2, then stop and write code from the documentation. The user wants source, not a
+  live call. The `integration-code` skill covers it.
 
-## Setup and auth
+## Several apps in one task
 
-The One server is remote (`https://mcp.withone.ai/mcp`) and uses OAuth. On first use Claude
-Code prompts the user to sign in via `/mcp`, **One**, **Authenticate**; the browser opens One's
-consent screen, where they scope this client: which connections, read or read-write, or
-knowledge-only. There's no API key. If tools are missing or every call returns 401, that's the
-fix: `/mcp` and (re)authenticate.
+Find every action in the one call, then read before you write: pull from every source,
+reconcile, then write once per target. A read-then-write loop per record across two apps is
+slow and leaves half-finished state when it breaks.
 
-Full docs: https://www.withone.ai/docs/mcp
+## Long lists
+
+List actions are paged, and the documentation names the parameters (`limit`, `cursor`,
+`pageToken`, they vary by app). Fetch a bounded page, summarize it, and say it was a page and
+not everything. Do not page a whole account into context.
+
+## Report what happened
+
+Give the created record's id or link, the count of things read, or the app's response:
+whatever lets the user check the outcome. Say which account you acted as.
+
+## Sign-in and access
+
+One signs in with OAuth in the browser, and there is no API key. The user chose what this
+client can reach on One's consent screen. In the One dashboard under **Agents and access** they
+can lower a connection's level or restore it, with no reconnect. Granting more than they first
+approved, adding an app, or turning knowledge-only mode off needs a new sign-in: in Claude Code,
+`/mcp`, then **One**, then **Clear authentication** and **Authenticate**.
+
+Full documentation: https://www.withone.ai/docs/mcp

@@ -3,6 +3,39 @@
 All notable changes to the One plugin are documented here. This project follows
 [Semantic Versioning](https://semver.org).
 
+## [1.2.0] - 2026-12-10
+
+### Changed
+
+- Both skills are rewritten against the server as it is today.
+  - Knowledge-only mode offers `find_one_actions` alone. The skills no longer send Claude to
+    `list_one_integrations` there, and take the platform from what the user names.
+  - `list_one_integrations` is paged and reports `displayLabel` (the account a connection acts
+    as, and whether it is yours or shared) and `viewerAccessLevel`. Claude picks between two
+    accounts of one app by `displayLabel` and names the account it used.
+  - Access is judged by what an action does (`read`, `write`, `delete`), not by its HTTP method,
+    so a search sent as a POST runs under read only.
+  - `find_one_actions` takes a general `task` and `ai_model` with every find. The skills cover
+    its newer answers: a platform name One does not have, with the names it may have meant, and
+    an action that fits only outside the client's access.
+  - `execute_one_action` takes `ai_model` and can send an HTML, XML or plain text body. An error
+    from the app is a normal result with its `status`, and only a refusal from One is a tool
+    error. The skills tell the two apart and say what to do about each refusal.
+  - Access can be lowered or restored in the One dashboard under Agents and access, with no
+    reconnect.
+- Skill descriptions now say only when to use the skill, and the skills pre-approve the two
+  read-only tools under the claude.ai connector's names as well as the plugin's.
+- README rewritten in One's current brand, with a banner, the access levels, the dashboard views
+  and removal steps. The note about the community marketplace is gone, since that marketplace is
+  deprecated.
+- App count updated to 1,100+ in the manifest and marketplace catalog. The README shows live
+  counts.
+
+### Added
+
+- `icon`, `documentationUrl`, `supportUrl`, `privacyPolicyUrl` and `termsOfServiceUrl` in the
+  manifest, and the plugin icon at `.claude-plugin/icon.png`, for Claude's plugin directory.
+
 ## [1.1.0] - 2026-09-30
 
 ### Changed
