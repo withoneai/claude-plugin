@@ -3,6 +3,15 @@
 All notable changes to the One plugin are documented here. This project follows
 [Semantic Versioning](https://semver.org).
 
+## [1.2.1] - 2026-12-15
+
+### Changed
+
+- App count updated to 1,150+ in the manifest and marketplace catalog.
+- Both README banners are under 256 KiB, the size above which Claude's plugin directory holds a
+  version for a reviewer. The card in each is now stored as lossless WebP, and the banners look
+  the same.
+
 ## [1.2.0] - 2026-12-10
 
 ### Changed
